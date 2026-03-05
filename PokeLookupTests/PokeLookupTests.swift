@@ -33,4 +33,21 @@ final class PokeLookupTests: XCTestCase {
         }
     }
 
+    func testSavedScanCodableRoundTrip() throws {
+        let id = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+        let scan = SavedScan(
+            id: id,
+            createdAt: Date(timeIntervalSince1970: 0),
+            imageFilename: "scan.jpg",
+            name: "Pikachu",
+            setNumber: "MEG 018/192"
+        )
+        let data = try JSONEncoder().encode([scan])
+        let decoded = try JSONDecoder().decode([SavedScan].self, from: data)
+        XCTAssertEqual(decoded.first?.id, id)
+        XCTAssertEqual(decoded.first?.imageFilename, "scan.jpg")
+        XCTAssertEqual(decoded.first?.name, "Pikachu")
+        XCTAssertEqual(decoded.first?.setNumber, "MEG 018/192")
+    }
+
 }

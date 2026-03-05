@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict/>
+		<dict/>
+	</array>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<false/>
+	<key>NSCameraUsageDescription</key>
+	<string>Camera access is needed to scan card text.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Photo access is needed to save scans to your camera roll.</string>
+	<key>UISupportsDocumentBrowser</key>
+	<false/>
+</dict>
+</plist>
