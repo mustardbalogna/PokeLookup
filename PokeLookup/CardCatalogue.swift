@@ -7,7 +7,7 @@ nonisolated struct CardMatch: Identifiable, Hashable, Sendable {
     let printed: String
     let image: URL?
     var query: String { "\(name) \(printed)" }
-    var chartSet: String { set == "151" ? "Scarlet & Violet 151" : set }
+    var chartSet: String { self.set == "151" ? "Scarlet & Violet 151" : self.set }
     var guideQuery: String { "Pokemon \(chartSet) \(name) #\(Int(printed.prefix { $0.isNumber }) ?? 0)" }
 }
 
