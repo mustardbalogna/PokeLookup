@@ -5,6 +5,15 @@ final class BinderTests: XCTestCase {
     private let card = CardMatch(id: "sv03.5-199", name: "Charizard ex", set: "151",
                                  printed: "199/165", image: nil)
 
+    func testChartSetAndGuideQuery() {
+        XCTAssertEqual(card.chartSet, "Scarlet & Violet 151")
+        XCTAssertEqual(card.guideQuery, "Pokemon Scarlet & Violet 151 Charizard ex #199")
+        XCTAssertEqual(card.set, "151")
+        let pika = CardMatch(id: "base1-58", name: "Pikachu", set: "Base Set", printed: "058/102", image: nil)
+        XCTAssertEqual(pika.chartSet, "Base Set")
+        XCTAssertEqual(pika.guideQuery, "Pokemon Base Set Pikachu #58")
+    }
+
     func testArtworkRejectsBlankCardsAndToleratesExposureChange() throws {
         let count = Artwork.width * Artwork.height * 4
         let pixels = (0..<count).map { UInt8(($0 / 4) % 150 + 10) }
