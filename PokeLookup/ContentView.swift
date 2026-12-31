@@ -4,26 +4,45 @@ import Combine
 struct ContentView: View {
     @StateObject private var viewModel = SearchViewModel()
     @StateObject private var savedScansStore = SavedScansStore()
+    @StateObject private var market = MarketStore()
     @Environment(\.openURL) private var openURL
     @State private var showScanner = false
+    @State private var showBinder = false
+    @State private var showPrices = false
+    @State private var showSettings = false
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 16) {
-                header
-                searchControls
-                statusArea
+            ScrollView {
+                VStack(spacing: 22) {
+                    header
+                    searchControls
+                    statusArea
+                }
+                .padding()
             }
-            .padding()
             .navigationTitle("PokeLookup")
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button { showSettings = true } label: {
+                        Label("Currency and price sources", systemImage: "slider.horizontal.3")
+                    }
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     NavigationLink {
-                        SavedScansView(store: savedScansStore)
+                        SavedScansView(store: savedScansStore, market: market)
                     } label: {
                         Label("Saved", systemImage: "photo.on.rectangle")
                     }
                 }
+            }
+            .fullScreenCover(isPresented: $showBinder) { BinderView(store: market) }
+            .sheet(isPresented: $showSettings) { MarketSettings(store: market) }
+            .sheet(isPresented: $showPrices, onDismiss: { market.cancelPending() }) {
+                let query = viewModel.query.trimmingCharacters(in: .whitespacesAndNewlines)
+                let name = query.replacingOccurrences(of: #"\s*#?\d{1,3}\s*/\s*\d{1,3}\s*$"#,
+                                                      with: "", options: .regularExpression)
+                CardMarketView(store: market, name: name, printed: name == query ? "" : query)
             }
             .sheet(isPresented: $showScanner) {
                 SnapshotScannerView { name, setNumber, image, saveInApp, saveToPhotos, isJapanese in
@@ -51,18 +70,53 @@ struct ContentView: View {
     }
 
     private var header: some View {
-        VStack(spacing: 6) {
-            Text("Scan a Pokemon card")
-                .font(.title2)
-                .fontWeight(.semibold)
-            Text("Tap scan, confirm the query, then search eBay.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Image(systemName: "square.grid.3x3.fill")
+                    .font(.system(size: 36)).foregroundStyle(.mint)
+                Spacer()
+                Label("Live prices", systemImage: "viewfinder")
+                    .font(.caption.bold()).foregroundStyle(.mint)
+            }
+            Text("Scan a binder").font(.title.bold())
+            Text("Frame an upright page of English cards. Tap a price to see price guides and eBay listings.")
+                .font(.subheadline).foregroundStyle(.white.opacity(0.85))
+            Button {
+                if SnapshotScannerView.isAvailable {
+                    viewModel.errorMessage = nil
+                    showBinder = true
+                } else {
+                    viewModel.errorMessage = "Use a device with a camera or check prices below."
+                }
+            } label: {
+                Label("Open binder camera", systemImage: "camera.viewfinder")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .tint(.mint)
+            .foregroundStyle(.black)
         }
+        .padding(22)
+        .foregroundStyle(.white)
+        .background(LinearGradient(colors: [Color(red: 0.05, green: 0.24, blue: 0.26),
+                                             Color(red: 0.05, green: 0.10, blue: 0.17)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: 24))
     }
 
     private var searchControls: some View {
-        VStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("One card").font(.title3.bold())
+            TextField("Name and number, e.g. Pikachu 58/102", text: $viewModel.query)
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+            Button {
+                showPrices = true
+            } label: {
+                Label("Check prices", systemImage: "chart.bar.fill").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
             HStack(spacing: 12) {
                 Button {
                     if SnapshotScannerView.isAvailable {
@@ -71,23 +125,28 @@ struct ContentView: View {
                         viewModel.errorMessage = "Camera is not available on this device."
                     }
                 } label: {
-                    Label("Scan", systemImage: "camera.viewfinder")
+                    Label("Snapshot", systemImage: "camera")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.bordered)
 
                 Button {
                     viewModel.openEbaySearch(using: openURL)
                 } label: {
-                    Label("Search", systemImage: "magnifyingglass")
+                    Label("eBay", systemImage: "magnifyingglass")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                 .disabled(viewModel.query.isEmpty)
             }
 
-            TextField("Card name, set, or number", text: $viewModel.query)
-                .textFieldStyle(.roundedBorder)
+            Text("Use Snapshot to save an English or Japanese card.")
+                .font(.footnote).foregroundStyle(.secondary)
+            Divider().padding(.vertical, 4)
+            Button { showSettings = true } label: {
+                Label("Currency and price sources",
+                      systemImage: "slider.horizontal.3")
+            }
         }
     }
 
@@ -105,24 +164,6 @@ struct ContentView: View {
 final class SearchViewModel: ObservableObject {
     @Published var query = ""
     @Published var errorMessage: String?
-
-    func updateQueryFromScan(_ text: String) {
-        let cleaned = text
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let lines = text
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-
-        let name = bestNameLine(from: lines)
-        let setNumber = extractSetNumber(from: lines)
-
-        updateQuery(name: name ?? "", setNumber: setNumber ?? "")
-        if query.isEmpty {
-            query = cleaned
-        }
-    }
 
     func updateQuery(name: String, setNumber: String, isJapanese: Bool = false) {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -148,56 +189,9 @@ final class SearchViewModel: ObservableObject {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        var webComponents = URLComponents(string: "https://www.ebay.com.au/sch/i.html")
-        webComponents?.queryItems = [
-            URLQueryItem(name: "_nkw", value: trimmed)
-        ]
-
-        guard let webUrl = webComponents?.url else {
-            errorMessage = "Could not build the eBay search URL."
-            return
-        }
-
-        openURL(webUrl)
+        openURL(MarketLinks.ebay(trimmed, sold: false))
     }
 
-    private func extractSetNumber(from lines: [String]) -> String? {
-        let patterns = [
-            "\\b[a-zA-Z]{2,6}\\d{1,3}[a-zA-Z]?\\s*\\d{1,3}\\s*/\\s*\\d{1,3}\\b",
-            "\\b\\d{1,3}\\s*/\\s*\\d{1,3}\\b"
-        ]
-
-        for line in lines.reversed() {
-            for pattern in patterns {
-                if let regex = try? NSRegularExpression(pattern: pattern),
-                   let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) {
-                    let range = Range(match.range, in: line)
-                    return range.map { String(line[$0]) }
-                }
-            }
-        }
-        return nil
-    }
-
-    private func bestNameLine(from lines: [String]) -> String? {
-        var bestLine: String?
-        var bestScore = 0
-
-        for line in lines {
-            let letters = line.filter { $0.isLetter }.count
-            let digits = line.filter { $0.isNumber }.count
-            let lengthScore = min(line.count, 30)
-            let score = (letters * 2) - (digits * 2) + lengthScore
-
-            guard letters >= 3 else { continue }
-            if score > bestScore {
-                bestScore = score
-                bestLine = line
-            }
-        }
-
-        return bestLine
-    }
 }
 
 struct ScanEditSheet: View {

@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 @preconcurrency import Vision
 import Combine
+import CoreImage
 
 struct SnapshotScannerView: View {
     enum Phase {
@@ -40,6 +41,8 @@ struct SnapshotScannerView: View {
     @State private var selectedName = ""
     @State private var selectedSet = ""
     @State private var isValidatingNames = false
+    @State private var suggestions: [CardMatch] = []
+    @State private var scanID = UUID()
     @State private var scanLanguage: ScanLanguage = .english
     @State private var didSetLanguageManually = false
     @State private var isBuildingJapaneseIndex = false
@@ -61,6 +64,8 @@ struct SnapshotScannerView: View {
         }
         .onAppear {
             viewModel.onRecognized = { lines in
+                scanID = UUID()
+                suggestions = []
                 capturedImage = viewModel.lastCapturedImage
                 recognizedLines = lines
                 if !didSetLanguageManually, containsJapaneseCharacters(in: lines.joined(separator: " ")) {
@@ -71,7 +76,7 @@ struct SnapshotScannerView: View {
                     : extractNameCandidates(from: lines)
                 nameCandidates = rawNameCandidates
                 setCandidates = extractSetCandidates(from: lines)
-                selectedName = rawNameCandidates.first ?? ""
+                selectedName = isJapanese ? (rawNameCandidates.first ?? "") : ""
                 selectedSet = setCandidates.first ?? ""
                 englishNameForSearch = ""
                 phase = .selecting
@@ -89,19 +94,6 @@ struct SnapshotScannerView: View {
                         }
                         englishNameForSearch = await PokemonNameIndex.shared.englishName(forJapanese: selectedName) ?? ""
                         isBuildingJapaneseIndex = false
-                    }
-                } else {
-                    guard !rawNameCandidates.isEmpty else { return }
-                    isValidatingNames = true
-                    Task {
-                        let validated = await validatePokemonNames(rawNameCandidates)
-                        if !validated.isEmpty {
-                            nameCandidates = validated
-                            if selectedName.isEmpty || !validated.contains(selectedName) {
-                                selectedName = validated.first ?? ""
-                            }
-                        }
-                        isValidatingNames = false
                     }
                 }
             }
@@ -226,6 +218,19 @@ struct SnapshotScannerView: View {
     private var selectionView: some View {
         NavigationStack {
             List {
+                if !isJapanese && !suggestions.isEmpty {
+                    Section("Compare catalogue prints") {
+                        ForEach(suggestions) { card in
+                            Button {
+                                selectedName = card.name
+                                selectedSet = card.printed
+                                phase = .confirming
+                            } label: {
+                                CardCandidateRow(card: card)
+                            }
+                        }
+                    }
+                }
                 Section("Pick the card name") {
                     Button("None") { selectedName = "" }
                     if isJapanese {
@@ -237,7 +242,7 @@ struct SnapshotScannerView: View {
                                 .foregroundStyle(.secondary)
                         }
                     } else if isValidatingNames {
-                        Text("Validating Pokémon names…")
+                        ProgressView("Comparing artwork and card numbers…")
                             .foregroundStyle(.secondary)
                     } else if nameCandidates.isEmpty {
                         Text("No name candidates found. Choose from all text below.")
@@ -280,6 +285,7 @@ struct SnapshotScannerView: View {
                 }
             }
             .navigationTitle("Select Text")
+            .task(id: scanID) { await identifySnapshot() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Back") { phase = .camera }
@@ -335,12 +341,26 @@ struct SnapshotScannerView: View {
         }
     }
 
-    private func suggestedName(from lines: [String]) -> String {
-        extractNameCandidates(from: lines).first ?? ""
-    }
-
-    private func suggestedSet(from lines: [String]) -> String {
-        extractSetCandidates(from: lines).first ?? ""
+    private func identifySnapshot() async {
+        guard !isJapanese, suggestions.isEmpty, let image = viewModel.orientedPhoto else { return }
+        let initialName = selectedName, initialSet = selectedSet
+        isValidatingNames = true
+        defer { isValidatingNames = false }
+        let sample = await Task.detached(priority: .userInitiated) {
+            try? BinderVision().snapshot(image)
+        }.value
+        let fallback = CardRead.recognize(headers: Array(recognizedLines.prefix(5)), footers: recognizedLines)
+        let cropped = sample?.0
+        let read = cropped?.hasNumber == true ? cropped : (fallback?.hasNumber == true ? fallback : cropped ?? fallback)
+        guard let read, !Task.isCancelled,
+              let decision = try? await ArtworkIndex.shared.identify(read, sample: sample?.1),
+              !Task.isCancelled else { return }
+        suggestions = Array(decision.candidates.prefix(8))
+        guard let card = decision.automatic, selectedName == initialName, selectedSet == initialSet else { return }
+        selectedName = card.name
+        selectedSet = card.printed
+        nameCandidates = dedupePreserveOrder([card.name] + nameCandidates)
+        setCandidates = dedupePreserveOrder([card.printed] + setCandidates)
     }
 
     private func extractNameCandidates(from lines: [String]) -> [String] {
@@ -394,43 +414,6 @@ struct SnapshotScannerView: View {
             (0xFF65...0xFF9F).contains(value)
     }
 
-    private func validatePokemonNames(_ candidates: [String]) async -> [String] {
-        let maxCandidates = 12
-        let normalized = candidates
-            .map { normalizePokemonNameCandidate($0) }
-            .filter { !$0.isEmpty }
-
-        var uniqueNormalized: [String] = []
-        var seen = Set<String>()
-        for name in normalized {
-            if !seen.contains(name) {
-                seen.insert(name)
-                uniqueNormalized.append(name)
-            }
-            if uniqueNormalized.count >= maxCandidates { break }
-        }
-
-        guard !uniqueNormalized.isEmpty else { return [] }
-
-        var validated = Set<String>()
-        await withTaskGroup(of: String?.self) { group in
-            for name in uniqueNormalized {
-                group.addTask {
-                    await fetchPokemonName(name)
-                }
-            }
-
-            for await result in group {
-                if let value = result {
-                    validated.insert(value)
-                }
-            }
-        }
-
-        guard !validated.isEmpty else { return [] }
-        return candidates.filter { validated.contains(normalizePokemonNameCandidate($0)) }
-    }
-
     private func containsJapaneseCharacters(in text: String) -> Bool {
         for scalar in text.unicodeScalars {
             let value = scalar.value
@@ -442,31 +425,6 @@ struct SnapshotScannerView: View {
             }
         }
         return false
-    }
-
-    private func fetchPokemonName(_ normalizedName: String) async -> String? {
-        guard let url = URL(string: "https://pokeapi.co/api/v2/pokemon/\(normalizedName)") else {
-            return nil
-        }
-
-        do {
-            let (_, response) = try await URLSession.shared.data(from: url)
-            guard let httpResponse = response as? HTTPURLResponse,
-                  (200...299).contains(httpResponse.statusCode) else {
-                return nil
-            }
-            return normalizedName
-        } catch {
-            return nil
-        }
-    }
-
-    private func normalizePokemonNameCandidate(_ text: String) -> String {
-        let lowered = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        let replacedSpaces = lowered.replacingOccurrences(of: " ", with: "-")
-        let allowed = Set("abcdefghijklmnopqrstuvwxyz-")
-        let filtered = replacedSpaces.filter { allowed.contains($0) }
-        return filtered.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
     }
 
     private func extractSetCandidates(from lines: [String]) -> [String] {
@@ -540,6 +498,7 @@ final class SnapshotScannerViewModel: NSObject, ObservableObject {
 
     var onRecognized: (([String]) -> Void)?
     private(set) var lastCapturedImage: UIImage?
+    private(set) var orientedPhoto: CIImage?
 
     override init() {
         super.init()
@@ -609,7 +568,7 @@ final class SnapshotScannerViewModel: NSObject, ObservableObject {
 
     private func handlePhotoData(_ data: Data) {
         guard let image = UIImage(data: data),
-              let cgImage = image.cgImage else {
+              let oriented = CIImage(data: data, options: [.applyOrientationProperty: true]) else {
             DispatchQueue.main.async {
                 self.errorMessage = "Could not read the photo."
                 self.isProcessing = false
@@ -618,7 +577,8 @@ final class SnapshotScannerViewModel: NSObject, ObservableObject {
         }
 
         lastCapturedImage = image
-        recognizeText(in: cgImage)
+        orientedPhoto = oriented
+        recognizeText(in: oriented)
     }
 
     private func configureSessionIfNeeded() {
@@ -667,7 +627,7 @@ final class SnapshotScannerViewModel: NSObject, ObservableObject {
         recognitionLanguages = languages
     }
 
-    private func recognizeText(in cgImage: CGImage) {
+    private func recognizeText(in image: CIImage) {
         let request = VNRecognizeTextRequest { [weak self] request, error in
             DispatchQueue.main.async {
                 defer { self?.isProcessing = false }
@@ -701,7 +661,7 @@ final class SnapshotScannerViewModel: NSObject, ObservableObject {
         request.usesLanguageCorrection = false
         request.recognitionLanguages = recognitionLanguages
 
-        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        let handler = VNImageRequestHandler(ciImage: image, options: [:])
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 try handler.perform([request])

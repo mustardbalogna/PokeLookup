@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SavedScansView: View {
     @ObservedObject var store: SavedScansStore
+    @ObservedObject var market: MarketStore
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -13,7 +14,7 @@ struct SavedScansView: View {
                     List {
                         ForEach(store.scans) { scan in
                             NavigationLink {
-                                SavedScanDetailView(scan: scan, store: store)
+                                SavedScanDetailView(scan: scan, store: store, market: market)
                             } label: {
                                 SavedScanRow(scan: scan, store: store)
                             }
@@ -83,6 +84,8 @@ struct SavedScanRow: View {
 struct SavedScanDetailView: View {
     let scan: SavedScan
     @ObservedObject var store: SavedScansStore
+    @ObservedObject var market: MarketStore
+    @State private var showPrices = false
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
     @State private var isSavingToPhotos = false
@@ -117,6 +120,11 @@ struct SavedScanDetailView: View {
                         .padding(.horizontal)
                 }
 
+                Button("Check English card prices") { showPrices = true }
+                    .buttonStyle(.borderedProminent)
+                    .sheet(isPresented: $showPrices, onDismiss: { market.cancelPending() }) {
+                        CardMarketView(store: market, name: scan.name, printed: scan.setNumber)
+                    }
                 Button("Search eBay") {
                     openEbaySearch()
                 }
@@ -148,12 +156,7 @@ struct SavedScanDetailView: View {
         let query = [trimmedName, trimmedSet].filter { !$0.isEmpty }.joined(separator: " ")
         guard !query.isEmpty else { return }
 
-        var webComponents = URLComponents(string: "https://www.ebay.com.au/sch/i.html")
-        webComponents?.queryItems = [
-            URLQueryItem(name: "_nkw", value: query)
-        ]
-        guard let webUrl = webComponents?.url else { return }
-        openURL(webUrl)
+        openURL(MarketLinks.ebay(query, sold: false))
     }
 
     private func saveToPhotos() {
