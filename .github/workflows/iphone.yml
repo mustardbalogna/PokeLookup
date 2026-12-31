@@ -1,0 +1,68 @@
+name: Build PokeLookup for iPhone
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'PokeLookup/**'
+      - 'PokeLookup.xcodeproj/**'
+      - '.github/workflows/iphone.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iphone-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Build unsigned iPhone app
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -d /Applications/Xcode_26.2.app/Contents/Developer ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer
+          fi
+          xcodebuild -version
+          xcodebuild -project PokeLookup.xcodeproj \
+            -target PokeLookup -configuration Release -sdk iphoneos \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM="" \
+            CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/iphone" \
+            build
+
+      - name: Package and verify IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/iphone/PokeLookup.app"
+          test -x "$app/PokeLookup"
+          xcrun lipo "$app/PokeLookup" -verify_arch arm64
+          plutil -lint "$app/Info.plist"
+          plutil -extract NSCameraUsageDescription raw -o - "$app/Info.plist"
+          stage="$(mktemp -d)"
+          mkdir "$stage/Payload"
+          ditto "$app" "$stage/Payload/PokeLookup.app"
+          cd "$stage"
+          zip -qry "$RUNNER_TEMP/PokeLookup.ipa" Payload
+          unzip -tq "$RUNNER_TEMP/PokeLookup.ipa"
+          echo 'Download PokeLookup.ipa under Artifacts. Sign it locally with AltStore Classic before launching it on your iPhone.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload PokeLookup.ipa
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/PokeLookup.ipa
+          archive: false
+          if-no-files-found: error
+          retention-days: 1
